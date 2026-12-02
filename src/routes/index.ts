@@ -1,13 +1,14 @@
-import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { Router, type Request } from "express";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import multer from "multer";
 import type { Env } from "../config/env";
 import { accessCookieName, issueSession, readAccessToken, refreshCookieName } from "../lib/auth";
 import { asyncHandler, pageQuery, paged, sendData, type AuthedRequest } from "../lib/http";
-import { unauthorized } from "../lib/errors";
+import { badRequest, unauthorized } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { publicNotification } from "../lib/present";
 import { createAppointmentService } from "../services/appointments.service";
+import { buildIceConfig } from "../services/calls.service";
 import { createAuthService } from "../services/auth.service";
 import { createEncounterService } from "../services/encounters.service";
 import { createOperationsService } from "../services/operations.service";
@@ -25,7 +26,13 @@ export function createRouter(env: Env, mailer: Mailer, storage: ObjectStorage, p
   const encounters = createEncounterService(prisma, mailer, storage);
   const operations = createOperationsService(prisma);
   const workspace = createWorkspaceService(prisma);
-  const limit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
+  const limit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: Request) => ipKeyGenerator(req.get("cf-connecting-ip")?.split(",")[0]?.trim() || req.ip || "unknown"),
+  });
 
   router.get("/health", (_req, res) => sendData(res, { ok: true }));
 
@@ -33,10 +40,10 @@ export function createRouter(env: Env, mailer: Mailer, storage: ObjectStorage, p
   router.post("/auth/login", limit, asyncHandler(async (req, res) => sendData(res, await auth.login(req.body, res))));
   router.post("/auth/logout", asyncHandler(async (req, res) => {
     const actor = await optionalActor(req, env);
-    await auth.logout(actor?.id, req.cookies?.[refreshCookieName()], res);
+    await auth.logout(actor?.id, refreshTokens(req), res);
     res.status(204).end();
   }));
-  router.post("/auth/refresh", asyncHandler(async (req, res) => sendData(res, await auth.refresh(req.cookies?.[refreshCookieName()], res))));
+  router.post("/auth/refresh", asyncHandler(async (req, res) => sendData(res, await auth.refresh(refreshTokens(req)[0], res))));
   router.post("/auth/password-reset", limit, asyncHandler(async (req, res) => sendData(res, await auth.requestReset(req.body), 202)));
   router.post("/auth/password-reset/confirm", asyncHandler(async (req, res) => sendData(res, await auth.confirmReset(req.body))));
   router.get("/auth/me", protect(env), asyncHandler(async (req, res) => sendData(res, await auth.me(req.actor!.id))));
@@ -47,14 +54,27 @@ export function createRouter(env: Env, mailer: Mailer, storage: ObjectStorage, p
   router.get("/patients/:id/records", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.patientRecords(req.actor!.id, req.params.id))));
   router.post("/patients/:id/allergies", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.addAllergy(req.actor!.id, req.params.id, req.body), 201)));
   router.get("/patients/:id/allergies", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.listAllergies(req.actor!.id, req.params.id))));
+  router.get("/patients/:id/background", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.listBackground(req.actor!.id, req.params.id))));
+  router.post("/patients/:id/background", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.addBackground(req.actor!.id, req.params.id, req.body), 201)));
+  router.get("/wards", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.listWards(req.actor!.id))));
+  router.post("/wards", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.createWard(req.actor!.id, req.body), 201)));
+  router.patch("/wards/:id", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.renameWard(req.actor!.id, req.params.id, req.body))));
+  router.post("/wards/:id/beds", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.addBed(req.actor!.id, req.params.id, req.body), 201)));
 
   router.get("/departments", asyncHandler(async (req, res) => {
     const paging = pageQuery({ page: String(req.query.page ?? ""), pageSize: String(req.query.pageSize ?? "100") });
     const rows = await operations.departments({ group: stringQuery(req.query.group), booking: stringQuery(req.query.booking) });
     sendData(res, paged(rows.slice(paging.skip, paging.skip + paging.pageSize), rows.length, paging.page, paging.pageSize));
   }));
+  router.get("/slots", asyncHandler(async (req, res) => {
+    const date = String(req.query.date ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw badRequest("A date in YYYY-MM-DD form is required.");
+    const visit = visitChoice(req.query);
+    if (!visit) throw badRequest("The visit type must be physical or virtual.");
+    sendData(res, await appointments.slots("", date, visit));
+  }));
   router.get("/departments/:slug/slots", asyncHandler(async (req, res) => {
-    const visit = req.query.type === "physical" ? "physical" : "virtual";
+    const visit = req.query.type === "physical" || req.query.visit === "physical" ? "physical" : "virtual";
     sendData(res, await appointments.slots(req.params.slug, String(req.query.date ?? ""), visit));
   }));
   router.get("/consultants", asyncHandler(async (req, res) => sendData(res, await operations.consultants({ department: stringQuery(req.query.department), booking: stringQuery(req.query.booking) }))));
@@ -71,13 +91,14 @@ export function createRouter(env: Env, mailer: Mailer, storage: ObjectStorage, p
   router.post("/appointments/:id/triage", protect(env), asyncHandler(async (req, res) => sendData(res, await appointments.triage(req.actor!.id, req.params.id, req.body))));
   router.post("/appointments/:id/presence", protect(env), asyncHandler(async (req, res) => sendData(res, await appointments.presence(req.actor!.id, req.params.id, req.body))));
   router.post("/appointments/:id/video-token", protect(env), asyncHandler(async (req, res) => sendData(res, await appointments.videoToken(req.actor!.id, req.params.id))));
+  router.get("/calls/ice-config", protect(env), asyncHandler(async (_req, res) => sendData(res, buildIceConfig(env))));
   router.put("/appointments/:id/record", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.saveRecord(req.actor!.id, req.params.id, req.body))));
   router.patch("/appointments/:id/encounter", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.patchDraft(req.actor!.id, req.params.id, req.body))));
   router.post("/appointments/:id/encounter/sign", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.sign(req.actor!.id, req.params.id, req.body))));
   router.get("/appointments/:id/encounter", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.read(req.actor!.id, req.params.id))));
   router.get("/appointments/:id/consultation-report", protect(env), asyncHandler(async (req, res) => sendData(res, await encounters.report(req.actor!.id, req.params.id))));
 
-  router.post("/payments/initialize", protect(env), asyncHandler(async (req, res) => sendData(res, await payments.initialize(req.actor!.id, req.body))));
+  router.post("/payments/initialize", protect(env), asyncHandler(async (req, res) => sendData(res, await payments.initialize(req.actor!.id, req.body, req.get("origin")))));
   router.post("/payments/verify", protect(env), asyncHandler(async (req, res) => sendData(res, await payments.verify(req.actor!.id, req.body))));
   router.post("/payments/webhook", asyncHandler(async (req, res) => sendData(res, await payments.webhook(req.body as Buffer, req.header("x-paystack-signature")))));
 
@@ -137,8 +158,8 @@ export function createRouter(env: Env, mailer: Mailer, storage: ObjectStorage, p
   router.patch("/admin/consultants/:slug", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.setBooking(req.actor!.id, req.params.slug, req.body))));
   router.post("/admin/staff/:id/session", protect(env), asyncHandler(async (req, res) => {
     const target = await operations.openStaff(req.actor!.id, req.params.id);
-    await issueSession(prisma, env, res, target.id, target.role, target.email);
-    sendData(res, { role: target.role, userId: target.id });
+    const session = await issueSession(prisma, env, res, target.id, target.role, target.email);
+    sendData(res, { role: target.role, userId: target.id, ...session });
   }));
   router.post("/admin/registration", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.settleRegistration(req.actor!.id, req.body))));
   router.post("/admin/departments", protect(env), asyncHandler(async (req, res) => sendData(res, await operations.saveOperationalDepartment(req.actor!.id, req.body), 201)));
@@ -174,14 +195,24 @@ function protect(env: Env) {
 }
 
 async function optionalActor(req: AuthedRequest, env: Env) {
-  const token = req.cookies?.[accessCookieName()];
+  const token = req.cookies?.[accessCookieName()] || headerToken(req.header("authorization"));
   const payload = token ? readAccessToken(env, token) : null;
   return payload;
+}
+
+function refreshTokens(req: AuthedRequest) {
+  const fromBody = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : "";
+  return [req.cookies?.[refreshCookieName()], fromBody].filter((token): token is string => Boolean(token));
 }
 
 function headerToken(value: string | undefined) {
   if (!value?.startsWith("Bearer ")) return "";
   return value.slice(7);
+}
+
+function visitChoice(query: Request["query"]) {
+  const raw = String(query.type ?? query.visit ?? "");
+  return raw === "physical" || raw === "virtual" ? raw : null;
 }
 
 function stringQuery(value: unknown) {

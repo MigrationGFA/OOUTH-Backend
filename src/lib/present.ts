@@ -252,6 +252,10 @@ export function publicWard(row: Ward) {
   return row;
 }
 
+export function publicBackground(row: { id: string; patientUserId: string; kind: string; detail: string; recordedByUserId: string; recordedAt: Date }) {
+  return { ...row, recordedAt: row.recordedAt.toISOString() };
+}
+
 export function publicBed(row: Bed) {
   return { id: row.id, wardId: row.wardId, label: row.label, patientUserId: row.patientUserId ?? undefined };
 }

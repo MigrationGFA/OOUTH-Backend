@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { nextCounter, notifyUser, reference, writeAudit } from "../lib/audit";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
-import { publicAllergy, publicDocument, publicDraft, publicEncounter, publicRecord } from "../lib/present";
+import { publicAllergy, publicBackground, publicDocument, publicDraft, publicEncounter, publicRecord } from "../lib/present";
 import { buildConsultationReport, buildHandoff, changedEncounterFields, consultationReportReference, normalizeEncounterBody, prescriptionReference, validateEncounter, type EncounterBody } from "../domain/clinical";
 import { lagosCalendarYear } from "../domain/scheduling";
 import type { Mailer, ObjectStorage } from "../providers";
@@ -220,9 +220,11 @@ export function createEncounterService(prisma: PrismaClient, mailer: Mailer, sto
       if (user.role === "consultant") {
         const linked = await prisma.appointment.findFirst({ where: { patientUserId: patientId, OR: [{ consultantSlug: user.consultantSlug ?? "" }, { consultantSlug: SUPER_CONSULTANT_SLUG }] } });
         if (user.consultantSlug !== SUPER_CONSULTANT_SLUG && !linked) throw forbidden("You do not have a visit for this patient.");
+      } else if (user.role === "nurse") {
+        // A nurse records allergies found while taking the history.
       } else if (user.role !== "patient") throw forbidden("You cannot add an allergy here.");
       const created = await prisma.allergy.create({
-        data: { patientUserId: patientId, substance: input.substance, reaction: input.reaction?.trim() ?? "", recordedByUserId: user.id, source: user.role === "patient" ? "patient" : "consultant" },
+        data: { patientUserId: patientId, substance: input.substance, reaction: input.reaction?.trim() ?? "", recordedByUserId: user.id, source: user.role },
       });
       await writeAudit(prisma, user.id, "patient.allergy", `Recorded an allergy for ${patientId}`, { type: "allergy", id: created.id });
       return publicAllergy(created);
@@ -232,6 +234,29 @@ export function createEncounterService(prisma: PrismaClient, mailer: Mailer, sto
       const user = await requireUser(prisma, userId);
       if (user.role === "patient" && user.id !== patientId) throw forbidden("You can only read your own allergy history.");
       return (await prisma.allergy.findMany({ where: { patientUserId: patientId }, orderBy: { recordedAt: "desc" } })).map(publicAllergy);
+    },
+
+    async listBackground(userId: string, patientId: string) {
+      const user = await requireUser(prisma, userId);
+      if (user.role === "patient" && user.id !== patientId) throw forbidden("You can only read your own medical background.");
+      if (!["patient", "nurse", "consultant", "administrator"].includes(user.role)) throw forbidden("You cannot read this medical background.");
+      return (await prisma.medicalBackgroundEntry.findMany({ where: { patientUserId: patientId }, orderBy: { recordedAt: "desc" } })).map(publicBackground);
+    },
+
+    async addBackground(userId: string, patientId: string, body: unknown) {
+      const input = z.object({
+        kind: z.enum(["past_illness", "surgery", "current_medication", "family_history", "immunization"]),
+        detail: z.string().trim().min(2),
+      }).parse(body);
+      const user = await requireUser(prisma, userId);
+      if (user.role !== "nurse" && user.role !== "consultant") throw forbidden("Only a nurse or consultant can add medical background.");
+      const patient = await prisma.user.findFirst({ where: { id: patientId, role: "patient", deletedAt: null } });
+      if (!patient) throw notFound("That patient was not found.");
+      const created = await prisma.medicalBackgroundEntry.create({
+        data: { patientUserId: patientId, kind: input.kind, detail: input.detail, recordedByUserId: user.id },
+      });
+      await writeAudit(prisma, user.id, "patient.background", `Recorded ${input.kind.replaceAll("_", " ")}`, { type: "user", id: patientId });
+      return publicBackground(created);
     },
 
     async saveRecord(userId: string, appointmentId: string, body: unknown) {

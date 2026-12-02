@@ -3,14 +3,25 @@
 - Patient registration, login, logout, refresh, password change, and password reset
 - Role checks for patient, consultant, administrator, desk officer, nurse, pharmacist, and laboratory officer
 - Departments, consultants, availability, and weekday slots in Africa/Lagos
-- Online booking onto the super consultant, with one active booking per slot
-- Paystack initialize, verify, and signed webhook, each reference applied once
-- Desk registration, walk-in visits, fictional desk payments, check-in, queue status, and request collection
+- Online booking onto the super consultant, with one active booking per slot. The public calendar loads open times from the server. Passing a physical or virtual visit to another consultant frees the original time, including when the receiving consultant is already booked at that clock time. The visit receipt downloads as a letterhead PDF.
+- Paystack initialize, verify, and signed webhook, each reference applied once. A dummy or empty Paystack secret records the same payment as verified for testing.
+- Desk registration, walk-in visits, fictional desk payments, check-in, queue status, and request collection for physical visits
 - Encounter drafts with revision checks and idempotency keys, plus an explicit sign action
 - Signed consultations fan out to journeys, pharmacy lines, and investigation orders
-- Pharmacy dispense with stock checks, diagnostics, nursing administrations, observations, handovers, beds, and admissions
-- Ratings, fees, policies, staff, consultant booking, and an administrator session switch that is audited
+- Nurse vitals show the BMI working from weight and height, the patient’s gender, and the same adult band for female and male. The saved reading keeps the BMI, the gender, and the band.
+- Pharmacy dispense with stock checks, diagnostics, nursing administrations, observations, handovers, beds, and admissions. Wards and beds are live records. Soga Amusa Private Ward and Medi Proze Ward start with two beds each. The super consultant can rename a ward, add a ward, and add a bed.
+- Medical background is append-only: past illness, surgery, current medication, family history, and immunization. Allergies are appended and are not deleted. On the vitals page those boxes are saved together, and any box can be left empty. A returning patient has vitals recorded only. The patient list shows up to 20 names and can be searched. Ward observations stay on the admitted-patient page.
+- The hospital wards are Soga Amusa Private Ward and Medi Proze Ward. Medical Ward A is not a ward. A nurse assigns a bed without a diagnosis or plan.
+- Visit receipts, consultation summaries, department cards, and investigation referrals print on one OOUTH letterhead. The visit receipt does not name the consultant.
+- Adult medicine catalogue searched by generic name. Each strength and dosage form is its own product, and the prescribed dose is entered separately. Adult and paediatric presentations stay separate. A presentation that is pending pharmacist approval is hidden from consultants.
+- Diagnosis pick-list searched by name or synonym, with symptoms kept separate from diseases.
+- Radiology examination list for scan orders, searched by name, body region, or abbreviation. The doctor enters the side, views, and reason.
+- Laboratory investigation list for consultation orders, searched by name, abbreviation, specimen, or group. A corporate price stays on the matching test. The doctor enters the reason, preparation, and whether it is routine or urgent.
+- Corporate laboratory prices for haematology, chemical pathology, and microbiology, with the consultation medicine list stored when a drug is missing
+- Sign-in works on a phone when the browser blocks the session cookie. The site keeps the access token on that device and sends it with each request.
+- Ratings after a call ends or a visit is completed, fees, policies, staff, consultant booking, and an administrator session switch that is audited
 - Role-filtered workspace snapshot for the frontend cache
+- Consultation audio and video calls between the patient and the assigned consultant, with call history and one active call per person. When a consultant accepts a call, the visit opens on the consultation page with the video beside the patient history and clinical notes.
 - Short-lived HMAC video token with no third-party room and no recording
 - Audit rows for mutations
 - Swagger at `/api/docs`

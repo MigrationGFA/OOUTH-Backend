@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {
@@ -37,6 +38,9 @@ model User {
   updatedAt              DateTime  @updatedAt
   refreshTokens          RefreshToken[]
   notifications          Notification[]
+  callsMade              Call[]         @relation("CallCaller")
+  callsReceived          Call[]         @relation("CallReceiver")
+  callLock               CallLock?
   @@index([role])
   @@index([consultantSlug])
   @@index([deletedAt])
@@ -221,6 +225,16 @@ model Allergy {
   source           String
   recordedAt       DateTime @default(now())
   @@index([patientUserId])
+}
+
+model MedicalBackgroundEntry {
+  id               String   @id @default(uuid())
+  patientUserId    String
+  kind             String
+  detail           String
+  recordedByUserId String
+  recordedAt       DateTime @default(now())
+  @@index([patientUserId, recordedAt])
 }
 
 model Journey {
@@ -502,6 +516,36 @@ model Rating {
   @@index([consultantSlug])
 }
 
+model Call {
+  id              String    @id @default(uuid())
+  appointmentId   String
+  callerId        String
+  receiverId      String
+  type            String
+  status          String
+  startedAt       DateTime  @default(now())
+  answeredAt      DateTime?
+  endedAt         DateTime?
+  durationSeconds Int?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  caller          User      @relation("CallCaller", fields: [callerId], references: [id])
+  receiver        User      @relation("CallReceiver", fields: [receiverId], references: [id])
+  locks           CallLock[]
+  @@index([appointmentId])
+  @@index([callerId])
+  @@index([receiverId])
+  @@index([status])
+}
+
+model CallLock {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  callId String
+  call   Call   @relation(fields: [callId], references: [id], onDelete: Cascade)
+  @@index([callId])
+}
+
 model Notification {
   id        String   @id @default(uuid())
   userId    String
@@ -554,29 +598,43 @@ model Counter {
 }
 
 model CatalogMedication {
-  code     String @id
-  name     String
-  category String
-  form     String
-  strength String
+  code         String @id
+  name         String
+  category     String
+  form         String
+  strength     String
+  route        String @default("")
+  strengthUnit String @default("")
+  aware        String @default("")
+  safetyNote   String @default("")
+  ingredients  String @default("")
 }
 
 model CatalogDiagnosis {
-  code     String @id
-  name     String
-  system   String
-  category String
+  code        String @id
+  name        String
+  system      String
+  category    String
+  conceptType String @default("disease")
+  synonyms    String @default("")
 }
 
 model CatalogImaging {
-  code       String @id
-  name       String
-  modality   String
-  bodyRegion String
+  code          String @id
+  name          String
+  modality      String
+  bodyRegion    String
+  synonyms      String @default("")
+  selectionNote String @default("")
 }
 
 model CatalogLaboratory {
-  code   String @id
-  name   String
-  sample String
+  code                String @id
+  name                String
+  sample              String
+  section             String @default("")
+  corporatePriceNaira Int    @default(0)
+  priceNote           String @default("")
+  synonyms            String @default("")
+  selectionNote       String @default("")
 }

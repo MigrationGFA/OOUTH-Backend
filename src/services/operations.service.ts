@@ -486,13 +486,13 @@ export function createOperationsService(prisma: PrismaClient) {
       if (message) throw badRequest(message);
       const appointment = await prisma.appointment.findUnique({ where: { id: input.appointmentId } });
       if (!appointment || appointment.patientUserId !== actor.id) throw forbidden("You can only rate your own visit.");
-      if (appointment.status !== "completed") throw forbidden("Rate a consultation after it is completed.");
+      const endedCall = await prisma.call.findFirst({ where: { appointmentId: appointment.id, status: "ended" } });
+      if (appointment.status !== "completed" && !endedCall) throw forbidden("Rate a consultation after the call ends.");
       const encounter = await prisma.encounter.findFirst({ where: { appointmentId: appointment.id }, orderBy: { version: "desc" } });
-      if (!encounter) throw forbidden("The consultation summary is not available yet.");
       const existing = await prisma.rating.findUnique({ where: { appointmentId: appointment.id } });
       if (existing) throw conflict("This consultation already has a rating.");
       const created = await prisma.rating.create({
-        data: { appointmentId: appointment.id, patientUserId: actor.id, consultantSlug: appointment.consultantSlug, encounterId: encounter.id, overall: input.overall, communication: input.communication, professionalism: input.professionalism, attention: input.attention, feedback: input.feedback.trim() },
+        data: { appointmentId: appointment.id, patientUserId: actor.id, consultantSlug: appointment.consultantSlug, encounterId: encounter?.id ?? "", overall: input.overall, communication: input.communication, professionalism: input.professionalism, attention: input.attention, feedback: input.feedback.trim() },
       });
       await writeAudit(prisma, actor.id, "rating.create", `Rated ${appointment.reference}`, { type: "rating", id: created.id });
       return publicRating(created);
@@ -788,10 +788,16 @@ export function createOperationsService(prisma: PrismaClient) {
     async catalog(kind: "medications" | "diagnoses" | "imaging-studies" | "laboratory-tests", actorId: string) {
       const actor = await requireUser(prisma, actorId);
       if (!["consultant", "administrator", "pharmacist", "laboratory_officer"].includes(actor.role)) throw forbidden("You cannot open this catalog.");
-      if (kind === "medications") return prisma.catalogMedication.findMany({ orderBy: { name: "asc" } });
-      if (kind === "diagnoses") return prisma.catalogDiagnosis.findMany({ orderBy: { name: "asc" } });
-      if (kind === "imaging-studies") return prisma.catalogImaging.findMany({ orderBy: { name: "asc" } });
-      return prisma.catalogLaboratory.findMany({ orderBy: { name: "asc" } });
+      if (kind === "medications") {
+        const showPending = actor.role === "pharmacist" || actor.role === "administrator";
+        return prisma.catalogMedication.findMany({
+          where: showPending ? undefined : { NOT: { safetyNote: { contains: "[formulary-pending]" } } },
+          orderBy: [{ name: "asc" }, { form: "asc" }, { strength: "asc" }],
+        });
+      }
+      if (kind === "diagnoses") return prisma.catalogDiagnosis.findMany({ orderBy: [{ category: "asc" }, { name: "asc" }] });
+      if (kind === "imaging-studies") return prisma.catalogImaging.findMany({ orderBy: [{ modality: "asc" }, { name: "asc" }] });
+      return prisma.catalogLaboratory.findMany({ orderBy: [{ section: "asc" }, { name: "asc" }] });
     },
 
     async departments(query: { group?: string; booking?: string }) {
@@ -902,6 +908,46 @@ export function createOperationsService(prisma: PrismaClient) {
       return target;
     },
 
+    async listWards(actorId: string) {
+      const actor = await requireUser(prisma, actorId);
+      assertRole(actor, ["consultant", "nurse", "administrator", "desk_officer"]);
+      const wards = await prisma.ward.findMany({ orderBy: { name: "asc" } });
+      const beds = await prisma.bed.findMany({ orderBy: { label: "asc" } });
+      return { wards: wards.map(publicWard), beds: beds.map(publicBed) };
+    },
+
+    async createWard(actorId: string, body: unknown) {
+      const actor = await requireSuperConsultant(prisma, actorId);
+      const input = z.object({ name: z.string().trim().min(2) }).parse(body);
+      const base = `ward_${input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 36)}` || "ward-new";
+      const taken = await prisma.ward.findUnique({ where: { id: base } });
+      const created = await prisma.ward.create({ data: { id: taken ? `${base}-${Date.now().toString(36)}` : base, name: input.name } });
+      await writeAudit(prisma, actor.id, "ward.create", `Added ward ${created.name}`, { type: "ward", id: created.id });
+      return publicWard(created);
+    },
+
+    async renameWard(actorId: string, wardId: string, body: unknown) {
+      const actor = await requireSuperConsultant(prisma, actorId);
+      const input = z.object({ name: z.string().trim().min(2) }).parse(body);
+      const ward = await prisma.ward.findUnique({ where: { id: wardId } });
+      if (!ward) throw notFound("That ward was not found.");
+      const updated = await prisma.ward.update({ where: { id: wardId }, data: { name: input.name } });
+      await writeAudit(prisma, actor.id, "ward.rename", `Renamed ${ward.name} to ${updated.name}`, { type: "ward", id: wardId });
+      return publicWard(updated);
+    },
+
+    async addBed(actorId: string, wardId: string, body: unknown) {
+      const actor = await requireSuperConsultant(prisma, actorId);
+      const input = z.object({ label: z.string().trim().min(1).max(20) }).parse(body);
+      const ward = await prisma.ward.findUnique({ where: { id: wardId } });
+      if (!ward) throw notFound("That ward was not found.");
+      const duplicate = await prisma.bed.findFirst({ where: { wardId, label: input.label } });
+      if (duplicate) throw conflict("That bed is already on this ward.");
+      const created = await prisma.bed.create({ data: { id: `${wardId}_bed_${input.label.toLowerCase().replace(/[^a-z0-9]+/g, "")}_${Date.now().toString(36)}`, wardId, label: input.label } });
+      await writeAudit(prisma, actor.id, "ward.bed", `Added bed ${created.label} on ${ward.name}`, { type: "bed", id: created.id });
+      return publicBed(created);
+    },
+
     async resetDemo(actorId: string) {
       const actor = await requireUser(prisma, actorId);
       assertRole(actor, ["administrator"]);
@@ -913,6 +959,12 @@ export function createOperationsService(prisma: PrismaClient) {
       return { ok: true };
     },
   };
+}
+
+async function requireSuperConsultant(prisma: PrismaClient, actorId: string) {
+  const actor = await requireUser(prisma, actorId);
+  if (actor.consultantSlug !== SUPER_CONSULTANT_SLUG) throw forbidden("Only the super consultant can manage wards.");
+  return actor;
 }
 
 export async function availabilityMap(prisma: PrismaClient) {

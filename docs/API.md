@@ -4,7 +4,7 @@ Base URL: `http://localhost:4000/api`. Swagger UI: `/api/docs`.
 
 Every JSON response is `{ "data": ... }` or `{ "error": { "code": "", "message": "" } }`. Times are ISO-8601. Amounts are naira. The hospital zone is `Africa/Lagos`.
 
-Signed-in routes read the `oouth_access` cookie. `POST /api/auth/refresh` rotates the `oouth_refresh` cookie. Both cookies are httpOnly and SameSite=lax.
+Signed-in routes read the `oouth_access` cookie. `POST /api/auth/refresh` rotates the `oouth_refresh` cookie. Both cookies are httpOnly. They are SameSite=lax when the page and API share a site, and SameSite=None; Secure when the page origin is another site, such as local `http://localhost:3000` calling the Render API.
 
 ## Shared errors
 
@@ -37,32 +37,32 @@ A route below lists only the errors that are specific to it. The shared errors s
 - Purpose: create a patient and a patient number.
 - Permission: public, rate limited.
 - Request body: `{ "firstName": "Ada", "lastName": "Okoye", "email": "ada@example.com", "phone": "08030000000", "dateOfBirth": "1990-01-01", "gender": "female", "address": "Sagamu", "password": "patient-secret" }`
-- Response example: `{ "data": { "id": "uuid", "role": "patient", "email": "ada@example.com", "patientNumber": "OOUTH-P-2026-0001" } }`
-- Errors: 409 when the email is already registered. Sets session cookies.
+- Response example: `{ "data": { "id": "uuid", "patientNumber": "OOUTH-P-2026-0001", "user": { "id": "uuid", "role": "patient", "email": "ada@example.com" }, "accessToken": "jwt", "refreshToken": "token" } }`
+- Errors: 409 when the email is already registered. Sets session cookies and also returns the two tokens so a phone that blocks the cookie can stay signed in.
 
 ### POST /api/auth/login
 
 - Purpose: open a session.
 - Permission: public, rate limited.
 - Request body: `{ "email": "ada@example.com", "password": "patient-secret" }`
-- Response example: `{ "data": { "id": "uuid", "role": "patient", "email": "ada@example.com" } }`
-- Errors: 401 `unauthorized` with the same message for an unknown email and a wrong password.
+- Response example: `{ "data": { "user": { "id": "uuid", "role": "patient", "email": "ada@example.com" }, "accessToken": "jwt", "refreshToken": "token" } }`
+- Errors: 401 `unauthorized` with the same message for an unknown email and a wrong password. The browser stores the two tokens and sends `Authorization: Bearer` on later requests. The session cookies are still set for a browser that accepts them.
 
 ### POST /api/auth/logout
 
 - Purpose: revoke the refresh session and clear both cookies.
 - Permission: public. A missing cookie still clears the browser cookies.
-- Request body: none.
+- Request body: optional `{ "refreshToken": "token" }` when the browser stored the token instead of the cookie.
 - Response example: `{ "data": { "ok": true } }`
 - Errors: none specific.
 
 ### POST /api/auth/refresh
 
-- Purpose: rotate the refresh cookie and issue a new access cookie.
-- Permission: valid `oouth_refresh` cookie.
-- Request body: none.
-- Response example: `{ "data": { "id": "uuid", "role": "patient" } }`
-- Errors: 401 when the refresh cookie is missing, expired, or already rotated.
+- Purpose: rotate the refresh session and issue a new access token.
+- Permission: valid `oouth_refresh` cookie, or the same token in the request body.
+- Request body: optional `{ "refreshToken": "token" }`.
+- Response example: `{ "data": { "user": { "id": "uuid", "role": "patient" }, "accessToken": "jwt", "refreshToken": "next-token" } }`
+- Errors: 401 when the refresh token is missing, expired, or already rotated.
 
 ### POST /api/auth/password-reset
 
@@ -125,7 +125,7 @@ A route below lists only the errors that are specific to it. The shared errors s
 ### POST /api/patients/:id/allergies
 
 - Purpose: append an allergy. Allergies are not deleted.
-- Permission: the patient, a consultant with a visit for that patient, or the super consultant.
+- Permission: the patient, a nurse, a consultant with a visit for that patient, or the super consultant.
 - Request body: `{ "substance": "Penicillin", "reaction": "Rash" }`
 - Response example: `{ "data": { "id": "uuid", "substance": "Penicillin", "reaction": "Rash" } }`
 - Errors: 403 when the caller cannot write for that patient.
@@ -138,6 +138,55 @@ A route below lists only the errors that are specific to it. The shared errors s
 - Response example: `{ "data": [{ "id": "uuid", "substance": "Penicillin" }] }`
 - Errors: 403 when a patient asks for another patient's list.
 
+### GET /api/patients/:id/background
+
+- Purpose: list medical background entries, newest first. A later entry does not replace an earlier one.
+- Permission: the patient, a nurse, a consultant, or an administrator.
+- Request body: none.
+- Response example: `{ "data": [{ "id": "uuid", "kind": "past_illness", "detail": "Asthma", "recordedAt": "2026-12-02T08:00:00.000Z" }] }`
+- Errors: 403 when the caller cannot read that patient.
+
+### POST /api/patients/:id/background
+
+- Purpose: add one medical background entry.
+- Permission: a nurse or a consultant.
+- Request body: `{ "kind": "past_illness", "detail": "Asthma" }`
+- `kind` is one of `past_illness`, `surgery`, `current_medication`, `family_history`, `immunization`.
+- Response example: `{ "data": { "id": "uuid", "kind": "past_illness", "detail": "Asthma" } }`
+- Errors: 400 when the detail is shorter than two characters. 403 for other roles.
+
+### GET /api/wards
+
+- Purpose: list wards and beds.
+- Permission: consultant, nurse, administrator, or desk officer.
+- Request body: none.
+- Response example: `{ "data": { "wards": [{ "id": "ward_soga_amusa", "name": "Soga Amusa Private Ward" }], "beds": [{ "id": "ward_soga_amusa_bed_1", "wardId": "ward_soga_amusa", "label": "1" }] } }`
+- Errors: 403.
+
+### POST /api/wards
+
+- Purpose: add a ward.
+- Permission: the super consultant.
+- Request body: `{ "name": "Soga Amusa Private Ward" }`
+- Response example: `{ "data": { "id": "ward_soga_amusa", "name": "Soga Amusa Private Ward" } }`
+- Errors: 403 for any other caller.
+
+### PATCH /api/wards/:id
+
+- Purpose: rename a ward. The ward id stays the same.
+- Permission: the super consultant.
+- Request body: `{ "name": "Medi Proze Ward" }`
+- Response example: `{ "data": { "id": "ward_medi_proze", "name": "Medi Proze Ward" } }`
+- Errors: 403, 404.
+
+### POST /api/wards/:id/beds
+
+- Purpose: add a bed to a ward.
+- Permission: the super consultant.
+- Request body: `{ "label": "2" }`
+- Response example: `{ "data": { "id": "bed-id", "wardId": "ward_soga_amusa", "label": "2" } }`
+- Errors: 403, 404, 409 when that label is already on the ward.
+
 ## Departments and consultants
 
 ### GET /api/departments
@@ -149,11 +198,22 @@ A route below lists only the errors that are specific to it. The shared errors s
 - Response example: `{ "data": [{ "slug": "cardiology", "name": "Cardiology", "patientBooking": true }] }`
 - Errors: none specific.
 
+### GET /api/slots
+
+- Method: GET
+- URL: `/api/slots`
+- Purpose: list the super consultant’s open times for one Lagos calendar date. A visit that has been directed to another consultant is no longer counted, so that time is open again for both physical and virtual booking.
+- Permission: public.
+- Query: `date=2026-12-02` (required, `YYYY-MM-DD`), and `type=physical|virtual`. `visit` is accepted as the same query.
+- Request body: none.
+- Response example: `{ "data": [{ "date": "2026-12-02", "time": "08:00", "startsAt": "2026-12-02T07:00:00.000Z", "endsAt": "2026-12-02T08:00:00.000Z" }] }`
+- Errors: 400 when `date` is missing or not `YYYY-MM-DD`, or when neither `type` nor `visit` is `physical` or `virtual`. An empty array means the day is closed or fully booked.
+
 ### GET /api/departments/:slug/slots
 
 - Purpose: list open super-consultant slots for one Lagos calendar date.
 - Permission: public.
-- Query: `date=2026-11-12`, `visit=physical|virtual`.
+- Query: `date=2026-11-12`, `type=physical|virtual`. `visit` is accepted as the same query. When neither is `physical`, the times are virtual.
 - Request body: none.
 - Response example: `{ "data": [{ "startsAt": "2026-11-12T07:00:00.000Z", "endsAt": "2026-11-12T08:00:00.000Z" }] }`
 - Errors: 404 when the department slug does not exist. An empty array means the day is closed or fully booked.
@@ -236,11 +296,11 @@ A route below lists only the errors that are specific to it. The shared errors s
 
 ### POST /api/appointments/:id/direct
 
-- Purpose: send a super-consultant visit to another consultant.
+- Purpose: send a super-consultant visit to another consultant and free the super consultant’s original time for a new booking.
 - Permission: the super consultant.
 - Request body: `{ "consultantSlug": "demo-consultant-a" }`
-- Response example: `{ "data": { "id": "uuid", "consultantSlug": "demo-consultant-a" } }`
-- Errors: 403 for any other caller.
+- Response example: `{ "data": { "id": "uuid", "consultantSlug": "demo-consultant-a", "slotKey": null } }`
+- Errors: 403 for any other caller. The visit still moves when the receiving consultant is already booked at that clock time; in that case `slotKey` is empty and the original time is free.
 
 ### POST /api/appointments/:id/triage
 
@@ -265,6 +325,16 @@ A route below lists only the errors that are specific to it. The shared errors s
 - Request body: none.
 - Response example: `{ "data": { "token": "hmac-token", "expiresAt": "2026-11-12T07:15:00.000Z", "recording": false } }`
 - Errors: 403 when the visit is not virtual, payment is unverified, or the join window is closed.
+
+### GET /api/calls/ice-config
+
+- Purpose: return the ICE servers for a consultation call. Google STUN is always included. TURN entries are added only when `TURN_SERVER_URL`, `TURN_USERNAME`, and `TURN_CREDENTIAL` are all set. `TURN_SERVER_URL` may list several URLs separated by commas.
+- Permission: signed in.
+- Request body: none.
+- Response example: `{ "data": { "iceServers": [{ "urls": "stun:stun.l.google.com:19302" }], "turn": "off" } }`
+- Errors: 401 when the access cookie is missing. `turn` is `incomplete` when only some TURN variables are set, and the response still contains STUN. TURN secrets are not written to logs.
+
+Socket.IO on the same API origin authenticates the `oouth_access` cookie. Signaling events are `call:initiate`, `call:incoming`, `call:accept`, `call:accepted`, `call:reject`, `call:rejected`, `call:cancel`, `call:cancelled`, `call:end`, `call:ended`, `call:missed`, `call:error`, `call:fail`, `webrtc:offer`, `webrtc:answer`, `webrtc:ice-candidate`, `user:online`, and `user:offline`. Media does not travel on the socket. Only the patient and the assigned consultant of a verified virtual visit can start a call, including a visit booked for a later time, and only those two users can exchange descriptions and ICE candidates.
 
 ### PUT /api/appointments/:id/record
 
@@ -310,11 +380,12 @@ A route below lists only the errors that are specific to it. The shared errors s
 
 ### POST /api/payments/initialize
 
-- Purpose: create a Paystack authorization for an appointment. The secret stays on the server. The callback is `{FRONTEND_ORIGIN}/patient/payments/return`.
+- Purpose: create the payment for an appointment. A live Paystack secret returns a checkout URL. The callback is the requesting site in `FRONTEND_ORIGIN`, then `/patient/payments/return`. `FRONTEND_ORIGIN` may list several sites separated by commas. While the secret is empty or contains `dummy`, the same request records the payment as verified so booking can continue during testing.
 - Permission: the patient who owns the appointment.
 - Request body: `{ "appointmentId": "uuid" }`
-- Response example: `{ "data": { "authorizationUrl": "https://checkout.paystack.com/example", "reference": "OOUTH-PAY-1" } }`
-- Errors: 503 `payment_unavailable` when `PAYSTACK_SECRET_KEY` is empty. 403 for another patient's appointment.
+- Response example: `{ "data": { "authorizationUrl": "https://checkout.paystack.com/example", "reference": "OOUTH-PAY-1", "paid": false, "testPayment": false } }`
+- Test response example: `{ "data": { "reference": "OOUTH-PAY-1", "paid": true, "testPayment": true, "appointment": { "status": "confirmed", "paymentStatus": "verified" } } }`
+- Errors: 403 for another patient's appointment. 409 when the visit is already paid or cancelled.
 
 ### POST /api/payments/verify
 
@@ -352,11 +423,11 @@ A route below lists only the errors that are specific to it. The shared errors s
 
 ### GET /api/catalog/:kind
 
-- Purpose: list a clinical catalog. `kind` is `medications`, `diagnoses`, `imaging-studies`, or `laboratory-tests`.
-- Permission: consultant, administrator, pharmacist, or laboratory officer.
+- Purpose: list a clinical catalog. `kind` is `medications`, `diagnoses`, `imaging-studies`, or `laboratory-tests`. Laboratory rows are the consultation investigation list, searched by name, abbreviation, specimen, or group. A matching hospital tariff price stays on the same code. A new test starts with no price. Medicine rows are one product for each generic name, strength, and dosage form. Diagnosis rows are display labels with a group and synonyms, not invented ICD-11 codes. Imaging rows are one examination each, with the modality, body region, and a selection note. Startup creates a missing row and updates a matching code. The medicine catalogue does not store a dose. The imaging catalogue does not store a protocol. The laboratory catalogue does not store a tube colour or a LOINC code. A panel is one order and is not expanded.
+- Permission: consultant, administrator, pharmacist, or laboratory officer. A new presentation marked `[formulary-pending]` is returned only to a pharmacist or an administrator. Consultants do not see it in the prescribing list. Existing medicines are not changed.
 - Request body: none.
-- Response example: `{ "data": [{ "code": "PARA-500", "name": "Paracetamol" }] }`
-- Errors: 403.
+- Response example: `{ "data": [{ "code": "PARA-500", "name": "Paracetamol", "category": "Analgesic", "form": "Tablet", "strength": "500 mg", "route": "Oral", "strengthUnit": "mg", "aware": "", "safetyNote": "Check for another paracetamol product on this prescription. The strength is the product, not the dose.", "ingredients": "" }] }`
+- Errors: 403. A medicine response does not include a price. A diagnosis response looks like `{ "code": "1A40", "name": "Malaria, uncomplicated", "system": "OOUTH starter list", "category": "Infectious diseases", "conceptType": "disease", "synonyms": "" }`. An imaging response looks like `{ "code": "XR-CHEST", "name": "Chest X-ray", "modality": "X-ray", "bodyRegion": "Chest", "synonyms": "CXR", "selectionNote": "Indicate portable status and the clinical question. Radiology confirms the views, contrast, and protocol." }`. A laboratory response looks like `{ "code": "FBC", "name": "Full blood count (FBC/CBC) with differential", "sample": "Blood", "section": "haematology", "corporatePriceNaira": 10000, "priceNote": "", "synonyms": "FBC, CBC, full blood count", "selectionNote": "This is one order. It is not split into its component counts. The container in the catalogue is guidance only. The laboratory confirms the tube, method, and reference interval." }`.
 
 ### GET /api/encounters/:id/handoff
 
@@ -671,11 +742,11 @@ Desk payments are a hospital ledger. They do not call Paystack.
 
 ### POST /api/ratings
 
-- Purpose: rate one completed visit. One rating per appointment.
+- Purpose: rate one visit after the call ends, or after the visit is completed. One rating per appointment. The scores stay 1 to 5. The patient screen shows those scores as everyday words.
 - Permission: the patient who attended.
 - Request body: `{ "appointmentId": "uuid", "overall": 5, "communication": 5, "professionalism": 5, "attention": 4, "feedback": "Clear explanation." }`
 - Response example: `{ "data": { "id": "uuid", "overall": 5 } }`
-- Errors: 403 before the visit is completed. 409 when a rating already exists.
+- Errors: 403 before the call has ended and before the visit is completed. 409 when a rating already exists. Skipping the rating does not call this route.
 
 ### GET /api/ratings
 

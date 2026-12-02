@@ -1,17 +1,17 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import type { Env } from "../config/env";
+import { callbackOrigin, type Env } from "../config/env";
 import { notifyUser, writeAudit } from "../lib/audit";
 import { ApiError, badRequest, conflict, forbidden, notFound } from "../lib/errors";
 import { publicAppointment } from "../lib/present";
 import { lagosCalendarYear } from "../domain/scheduling";
-import type { PaystackClient } from "../providers";
+import { paystackSecret, type PaystackClient } from "../providers";
 import { requireUser, slotKey } from "./shared";
 
 export function createPaymentService(prisma: PrismaClient, env: Env, paystack: PaystackClient) {
   return {
-    async initialize(userId: string, body: unknown) {
+    async initialize(userId: string, body: unknown, requestOrigin?: string) {
       const input = z.object({ appointmentId: z.string().uuid() }).parse(body);
       const user = await requireUser(prisma, userId);
       if (user.role !== "patient") throw forbidden("Only the patient can pay for this visit.");
@@ -20,22 +20,26 @@ export function createPaymentService(prisma: PrismaClient, env: Env, paystack: P
       if (appointment.status === "cancelled") throw conflict("This visit is cancelled.");
       const amountNaira = appointment.pendingStartsAt ? appointment.rescheduleFeeNaira : appointment.amountNaira;
       if (appointment.paymentStatus === "verified" && !appointment.pendingStartsAt) throw conflict("This visit is already paid.");
-      if (!env.PAYSTACK_SECRET_KEY) throw new ApiError(503, "payment_unavailable", "Card payment is not configured yet.");
       const reference = `OOUTH-PAY-${randomBytes(6).toString("hex")}`;
       const purpose = appointment.pendingStartsAt ? "reschedule" : "visit";
       await prisma.payment.create({
         data: { appointmentId: appointment.id, patientUserId: user.id, reference, purpose, amountNaira, status: "pending" },
       });
+      if (!paystackSecret(env)) {
+        await writeAudit(prisma, user.id, "payment.initialize", `Recorded test payment ${reference} for ${appointment.reference}`, { type: "payment", id: reference });
+        const settled = await applyVerifiedPayment(prisma, reference);
+        return { reference, paid: true, testPayment: true, appointment: settled.appointment };
+      }
       const started = await paystack.initialize({
         email: user.email,
         amountKobo: amountNaira * 100,
         reference,
         metadata: { appointmentId: appointment.id, purpose },
-        callbackUrl: `${env.FRONTEND_ORIGIN}/patient/payments/return`,
+        callbackUrl: `${callbackOrigin(env, requestOrigin)}/patient/payments/return`,
       });
       await prisma.appointment.update({ where: { id: appointment.id }, data: { paymentReference: reference, paymentStatus: "pending_verification" } });
       await writeAudit(prisma, user.id, "payment.initialize", `Started ${reference} for ${appointment.reference}`, { type: "payment", id: reference });
-      return { authorizationUrl: started.authorizationUrl, reference: started.reference, publicKey: env.PAYSTACK_PUBLIC_KEY };
+      return { authorizationUrl: started.authorizationUrl, reference: started.reference, publicKey: env.PAYSTACK_PUBLIC_KEY, paid: false, testPayment: false };
     },
 
     async verify(userId: string | null, body: unknown) {
@@ -44,8 +48,9 @@ export function createPaymentService(prisma: PrismaClient, env: Env, paystack: P
     },
 
     async webhook(rawBody: Buffer, signature: string | undefined) {
-      if (!env.PAYSTACK_SECRET_KEY) throw new ApiError(503, "payment_unavailable", "Card payment is not configured yet.");
-      const digest = createHmac("sha512", env.PAYSTACK_SECRET_KEY).update(rawBody).digest("hex");
+      const secret = paystackSecret(env);
+      if (!secret) throw new ApiError(503, "payment_unavailable", "Card payment is not configured yet.");
+      const digest = createHmac("sha512", secret).update(rawBody).digest("hex");
       if (!signature || signature !== digest) throw forbidden("The payment notification could not be verified.");
       const payload = JSON.parse(rawBody.toString("utf8")) as { event?: string; data?: { reference?: string } };
       if (payload.event !== "charge.success" || !payload.data?.reference) return { ignored: true };
@@ -73,8 +78,12 @@ async function settle(prisma: PrismaClient, paystack: PaystackClient, reference:
     await prisma.appointment.update({ where: { id: payment.appointmentId }, data: { paymentStatus: "failed" } });
     throw new ApiError(402, "payment_failed", "The payment was not successful.");
   }
+  return applyVerifiedPayment(prisma, reference);
+}
+
+async function applyVerifiedPayment(prisma: PrismaClient, reference: string) {
   const appointment = await prisma.$transaction(async (tx) => {
-    const current = await tx.payment.findUnique({ where: { id: payment.id } });
+    const current = await tx.payment.findUnique({ where: { reference } });
     if (!current) throw notFound("That payment was not found.");
     if (current.status === "verified") {
       const existing = await tx.appointment.findUnique({ where: { id: current.appointmentId } });

@@ -3,6 +3,7 @@ import { PrismaClient } from "@prisma/client";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "./app";
+import { createPaymentService } from "./services/payments.service";
 import { loadEnv } from "./config/env";
 import { createObjectStorage, type PaystackClient } from "./providers";
 
@@ -71,6 +72,14 @@ describe("hospital API", () => {
     const created = await agent.post("/api/auth/register").send(patient);
     expect(created.status).toBe(201);
     expect(created.body.data.patientNumber).toMatch(/^OOUTH-P-/);
+    expect(created.body.data.accessToken).toEqual(expect.any(String));
+    const phone = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${created.body.data.accessToken}`);
+    expect(phone.status).toBe(200);
+    expect(phone.body.data.email).toBe(patient.email);
+    const refreshed = await request(app).post("/api/auth/refresh").send({ refreshToken: created.body.data.refreshToken });
+    expect(refreshed.status).toBe(200);
+    const phoneAgain = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${refreshed.body.data.accessToken}`);
+    expect(phoneAgain.status).toBe(200);
     const me = await agent.get("/api/auth/me");
     expect(me.status).toBe(200);
     expect(me.body.data.email).toBe(patient.email);
@@ -78,13 +87,25 @@ describe("hospital API", () => {
     const wrong = await request(app).post("/api/auth/login").send({ email: patient.email, password: "wrong-password" });
     expect(unknown.status).toBe(401);
     expect(wrong.status).toBe(401);
+    const proxied = await request(app)
+      .post("/api/auth/register")
+      .set("Host", "oouth-backend-new.onrender.com")
+      .set("Origin", "http://localhost:3000")
+      .set("X-Forwarded-For", "203.0.113.10, 172.68.23.41, 10.30.102.144")
+      .set("X-Forwarded-Proto", "https")
+      .send({ ...patient, email: `proxy.${Date.now()}@patients.oouth.local`, phone: "08030000099" });
+    expect(proxied.status).toBe(201);
+    const setCookie = proxied.headers["set-cookie"];
+    const cookies = Array.isArray(setCookie) ? setCookie.join(";") : setCookie ?? "";
+    expect(cookies).toMatch(/SameSite=None/i);
+    expect(cookies).toMatch(/Secure/i);
     expect(unknown.body.error.message).toBe(wrong.body.error.message);
     const reset = await request(app).post("/api/auth/password-reset").send({ email: patient.email });
     expect(reset.status).toBe(202);
   });
 
   it("keeps one slot for one visit and confirms a Paystack reference only once", async () => {
-    const slots = await request(app).get("/api/departments/medicine/slots").query({ date: "2026-11-16", type: "virtual" });
+    const slots = await request(app).get("/api/departments/medicine/slots").query({ date: "2026-11-18", type: "virtual" });
     expect(slots.status).toBe(200);
     const slot = slots.body.data[0];
     expect(slot?.startsAt).toBeTruthy();
@@ -124,6 +145,25 @@ describe("hospital API", () => {
     expect(again.status).toBe(200);
     expect(again.body.data.duplicate).toBe(true);
     expect(await prisma.payment.count({ where: { reference, status: "verified" } })).toBe(1);
+
+    const later = slots.body.data[1];
+    expect(later?.startsAt).toBeTruthy();
+    const bookedLater = await first.post("/api/appointments").send({
+      departmentSlug: "medicine",
+      consultationType: "virtual",
+      startsAt: later.startsAt,
+      reason: "Follow-up headache",
+      privacyConsent: true,
+      telemedicineConsent: true,
+    });
+    expect(bookedLater.status).toBe(201);
+    const owner = await prisma.user.findUnique({ where: { email: patient.email } });
+    const testPayments = createPaymentService(prisma, { ...env, PAYSTACK_SECRET_KEY: "sk_test_dummy_oouth_not_live" }, paystack);
+    const settled = await testPayments.initialize(owner!.id, { appointmentId: bookedLater.body.data.id });
+    expect(settled.paid).toBe(true);
+    expect(settled.testPayment).toBe(true);
+    expect(settled.appointment?.status).toBe("confirmed");
+    expect(settled.appointment?.paymentStatus).toBe("verified");
   });
 
   it("rejects a stale draft, requires a real consultation before signing, and blocks a repeat signature", async () => {

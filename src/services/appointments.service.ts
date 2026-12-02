@@ -191,9 +191,18 @@ export function createAppointmentService(prisma: PrismaClient, env: Env) {
       if (["in_progress", "completed", "cancelled"].includes(appointment.status)) throw conflict("This visit can no longer be directed.");
       const target = await prisma.user.findFirst({ where: { consultantSlug: input.consultantSlug, role: "consultant" } });
       if (!target) throw badRequest("That consultant is not available.");
+      const desiredKey = slotKey(input.consultantSlug, appointment.startsAt);
+      const clash = await prisma.appointment.findFirst({
+        where: { id: { not: appointment.id }, OR: [{ slotKey: desiredKey }, { pendingSlotKey: desiredKey }] },
+        select: { id: true },
+      });
       const updated = await prisma.appointment.update({
         where: { id },
-        data: { consultantSlug: input.consultantSlug, slotKey: slotKey(input.consultantSlug, appointment.startsAt) },
+        data: {
+          consultantSlug: input.consultantSlug,
+          slotKey: clash ? null : desiredKey,
+          pendingSlotKey: null,
+        },
       });
       await notifyUser(prisma, target.id, "A visit was directed to you", `${appointment.reference} is now on your list.`, `/consultant/appointments/${appointment.id}`);
       await writeAudit(prisma, user.id, "appointment.direct", `Directed ${appointment.reference} to ${input.consultantSlug}`, { type: "appointment", id });

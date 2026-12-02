@@ -20,9 +20,24 @@ const schema = z.object({
   SMTP_FROM: z.string().default("OOUTH <no-reply@oouth.local>"),
   REDIS_URL: z.string().default(""),
   DEMO_STAFF_PASSWORD: z.string().min(8).default("Preview#2026"),
+  TURN_SERVER_URL: z.string().default(""),
+  TURN_USERNAME: z.string().default(""),
+  TURN_CREDENTIAL: z.string().default(""),
 });
 
 export type Env = z.infer<typeof schema>;
+
+export function frontendOrigins(value: string) {
+  const origins = value.split(",").map((item) => item.trim().replace(/\/$/, "")).filter(Boolean);
+  return origins.length ? origins : ["http://localhost:3000"];
+}
+
+export function callbackOrigin(env: Env, requestOrigin?: string) {
+  const origins = frontendOrigins(env.FRONTEND_ORIGIN);
+  const requested = requestOrigin?.replace(/\/$/, "");
+  if (requested && origins.includes(requested)) return requested;
+  return origins.find((item) => item.startsWith("https://")) ?? origins[0];
+}
 
 export function loadDotEnv(file = ".env") {
   if (!fs.existsSync(file)) return;
@@ -42,7 +57,8 @@ export function loadDotEnv(file = ".env") {
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
-  const parsed = schema.safeParse(source);
+  const port = source.PORT || source.WEBSITES_PORT;
+  const parsed = schema.safeParse(port ? { ...source, PORT: port } : source);
   if (!parsed.success) {
     const message = parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ");
     throw new Error(`Invalid environment: ${message}`);

@@ -20,6 +20,7 @@ export const openApiDocument = {
     "/auth/change-password": { post: { summary: "Change the signed-in password", tags: ["Auth"], security: [{ cookieAuth: [] }] } },
     "/patients/me": { get: { summary: "Patient profile", tags: ["Patients"] }, patch: { summary: "Update patient profile", tags: ["Patients"] } },
     "/departments": { get: { summary: "List departments", tags: ["Catalog"] } },
+    "/slots": { get: { summary: "Open super-consultant booking times", tags: ["Catalog"] } },
     "/departments/{slug}/slots": { get: { summary: "Open booking slots", tags: ["Catalog"] } },
     "/consultants": { get: { summary: "List consultants", tags: ["Catalog"] } },
     "/consultants/{slug}": { get: { summary: "One consultant", tags: ["Catalog"] } },
@@ -32,6 +33,7 @@ export const openApiDocument = {
     "/appointments/{id}/direct": { post: { summary: "Direct a visit to a demo consultant", tags: ["Appointments"] } },
     "/appointments/{id}/presence": { post: { summary: "Update video room presence", tags: ["Appointments"] } },
     "/appointments/{id}/video-token": { post: { summary: "Issue a short-lived video token", tags: ["Appointments"] } },
+    "/calls/ice-config": { get: { summary: "WebRTC ICE servers for the signed-in user", tags: ["Calls"], security: [{ cookieAuth: [] }] } },
     "/appointments/{id}/record": { put: { summary: "Save a clinical record", tags: ["Records"] } },
     "/appointments/{id}/encounter": { patch: { summary: "Save encounter draft fields", tags: ["Records"] }, get: { summary: "Read encounter versions", tags: ["Records"] } },
     "/appointments/{id}/encounter/sign": { post: { summary: "Sign a consultation version", tags: ["Records"] } },
@@ -51,6 +53,6 @@ export const openApiDocument = {
     "/nursing/observation-orders": { post: { summary: "Set an observation order", tags: ["Nursing"] } },
     "/nursing/observations": { post: { summary: "Record observations", tags: ["Nursing"] } },
     "/nursing/handovers": { post: { summary: "Save a handover", tags: ["Nursing"] } },
-    "/ratings": { post: { summary: "Rate a completed consultation", tags: ["Ratings"] } },
+    "/ratings": { post: { summary: "Rate a consultation after the call ends", tags: ["Ratings"] } },
   },
 };
