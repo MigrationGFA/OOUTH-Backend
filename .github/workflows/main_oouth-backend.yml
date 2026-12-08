@@ -68,6 +68,6 @@ jobs:
         uses: azure/webapps-deploy@v3
         with:
           app-name: 'Oouth-backend'
-          slot-name: 'test'
+          slot-name: 'Production'
           package: .
-          publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_0E81C9730A78446DB232E2FC2793D150 }}
+          publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_F573330D2DD34EC0BB7DB20480F39952 }}
