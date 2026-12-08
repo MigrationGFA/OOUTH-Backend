@@ -41,6 +41,8 @@ This machine also has a project-local PostgreSQL cluster in `.pgdata` on port 54
 & "C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe" -D .pgdata -l .pgdata\server.log start
 ```
 
+The deploy workflow `.github/workflows/main_oouth-backend(test).yml` starts PostgreSQL 17 for the test run and publishes it on `127.0.0.1:5433`. The database is `oouth_test`, the user is `postgres`, and the password is `oouth_local_dev`, which is the URL Vitest already uses. After the build, the job runs `npx prisma migrate deploy` and then `npm test`. That database exists only for the job. The API tests truncate public tables, so the workflow does not connect them to Azure Database for PostgreSQL.
+
 ## Scripts
 
 - `npm run dev` starts the API with `tsx watch`
