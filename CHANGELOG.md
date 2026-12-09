@@ -2,6 +2,7 @@
 
 ## 0.1.1
 
+- The API test books the next open weekday in Lagos instead of 18 November 2026, so a fresh database still has visit times.
 - The Azure deploy workflow starts PostgreSQL 17 on port 5433, applies migrations, and then runs Vitest. The API tests no longer fail because nothing is listening on that port.
 - Azure App Service can build and start the API. The process listens on `PORT` before migrations finish, Prisma includes the Linux engine Azure uses, and an Azure PostgreSQL URL is opened with SSL. The one-hour Entra token stays a local tool.
 - The booking receipt downloads at once as a letterhead PDF. The public calendar reads the super consultant’s open times from the server, so directing a physical or virtual visit frees that time. The nurse vitals form shows the BMI working, the patient’s gender, and the adult weight band.

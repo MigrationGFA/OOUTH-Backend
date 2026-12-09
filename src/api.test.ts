@@ -5,7 +5,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "./app";
 import { createPaymentService } from "./services/payments.service";
 import { loadEnv } from "./config/env";
+import { lagosDayKey, lagosToday, weekdayIndex } from "./domain/scheduling";
 import { createObjectStorage, type PaystackClient } from "./providers";
+
+function nextOpenWeekday(now = new Date()) {
+  const start = new Date(`${lagosToday(now)}T12:00:00+01:00`);
+  for (let day = 1; day <= 7; day += 1) {
+    const date = lagosDayKey(new Date(start.getTime() + day * 86_400_000).toISOString());
+    const weekday = weekdayIndex(date);
+    if (weekday >= 1 && weekday <= 5) return date;
+  }
+  throw new Error("No open weekday in the next week.");
+}
 
 const amounts = new Map<string, number>();
 const paystack: PaystackClient = {
@@ -105,7 +116,7 @@ describe("hospital API", () => {
   });
 
   it("keeps one slot for one visit and confirms a Paystack reference only once", async () => {
-    const slots = await request(app).get("/api/departments/medicine/slots").query({ date: "2026-11-18", type: "virtual" });
+    const slots = await request(app).get("/api/departments/medicine/slots").query({ date: nextOpenWeekday(), type: "virtual" });
     expect(slots.status).toBe(200);
     const slot = slots.body.data[0];
     expect(slot?.startsAt).toBeTruthy();
